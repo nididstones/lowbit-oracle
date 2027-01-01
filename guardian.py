@@ -1,6 +1,10 @@
 #!/usr/bin/env python3
 """Watchdog/guardian for capped weak-seed scan. Private output only, counts in logs.
 
+bounded-v9.1 (2027-01-01): guard rejects future updated_at beyond 60s skew
+(-60 <= age <= 180; ms-epoch/skewed clock no longer disables guard), startup
+warning when guard path missing/stale (fail-closed), logo.jpeg restored,
+planted tests use tempdir (no planted-out/ litter). Counts unchanged.
 MERGED bounded-v9 (2027-01-01, user-approved): v8_1 correctness/security fixes
 merged into ours; NFSW guard REPLACED with #140 progress-freshness guard
 (~/workspace/bitcoin-puzzle-140/progress_public.json, stale >180s = yield);
@@ -43,7 +47,7 @@ v7 / nonstop-v2.2 fixes (agna.muse, planted-test verified, no launch):
   with a loud log line, then fresh start (never silent reset)
 """
 import argparse, fcntl, json, os, signal, sys, time
-GUARDIAN_VERSION = 'bounded-v9'
+GUARDIAN_VERSION = 'bounded-v9.1'
 from pathlib import Path
 BASE = Path(__file__).resolve().parent
 PRIV = BASE / 'private'; CK = PRIV / 'checkpoint.json'; HB = PRIV / 'heartbeat.json'
@@ -116,15 +120,39 @@ SOLVER_PROGRESS = Path(os.environ.get(
     'LOWBIT_SOLVER_PROGRESS',
     str(BASE.parent / 'bitcoin-puzzle-140' / 'progress_public.json')))
 GUARD_STALE_SEC = 180
+GUARD_FUTURE_SKEW_SEC = 60  # v9.1: tolerate small clock skew, reject future stamps
 GUARD_POLL_SEC = float(os.environ.get('LOWBIT_GUARD_POLL_SEC', '60'))
 
 def solver_fresh():
-    """#140 guard: fresh iff progress_public.json updated_at within 180s."""
+    """#140 guard: fresh iff -60 <= age <= 180s.
+
+    updated_at is numeric epoch seconds (verified in real progress_public.json).
+    Future stamps beyond skew (ms epoch, skewed/stuck clock) are NOT fresh:
+    v9 treated any negative age as fresh forever, silently disabling the guard.
+    Missing/unreadable/non-numeric (e.g. ISO string) = not fresh (fail closed).
+    """
     try:
         age = time.time() - float(json.loads(SOLVER_PROGRESS.read_text())['updated_at'])
-        return age <= GUARD_STALE_SEC, age
+        return -GUARD_FUTURE_SKEW_SEC <= age <= GUARD_STALE_SEC, age
     except Exception:
         return False, None
+
+def guard_startup_warning():
+    """Warn loudly at startup if the fail-closed guard will yield (v9.1).
+
+    Default path assumes ../bitcoin-puzzle-140/progress_public.json; a
+    different layout means the scanner waits forever with no scan. Point
+    LOWBIT_SOLVER_PROGRESS at the real file to override.
+    """
+    fresh, age = solver_fresh()
+    if fresh: return
+    why = ('missing/unreadable' if age is None else
+           f'updated_at {-age:.0f}s in the future' if age < 0 else
+           f'stale {age:.0f}s')
+    print(f'WARNING solver guard fail-closed: #140 progress {why} at '
+          f'{SOLVER_PROGRESS}; scanner will yield (no scan) until fresh. '
+          f'If the solver lives elsewhere, set LOWBIT_SOLVER_PROGRESS.',
+          flush=True)
 
 def solver_guard(chunk):
     # #140 solver has priority: while its progress is stale/missing (possible
@@ -136,7 +164,9 @@ def solver_guard(chunk):
         if not ENABLED.exists():
             print('enabled.flag removed during guard, stopping gracefully', flush=True)
             raise SystemExit(0)
-        print(f"solver guard: #140 progress {'missing/unreadable' if age is None else f'stale {age:.0f}s'}, yielding {GUARD_POLL_SEC:.0f}s before {chunk}", flush=True)
+        why = ('missing/unreadable' if age is None else
+               f'updated_at {-age:.0f}s in the future' if age < 0 else f'stale {age:.0f}s')
+        print(f"solver guard: #140 progress {why}, yielding {GUARD_POLL_SEC:.0f}s before {chunk}", flush=True)
         atomic(HB, {'ts': time.time(), 'chunk': chunk, 'yielding': True, 'pid': os.getpid()})
         time.sleep(GUARD_POLL_SEC)
 
@@ -162,6 +192,7 @@ def main():
     if DONE.exists():  # v7: direct guardian rerun after a solve exits clean
         print('done.flag present, already solved/stopped; exiting', flush=True)
         return 0
+    guard_startup_warning()  # v9.1: fail-closed must not be silent
     try: os.nice(19)
     except OSError: pass
     try:

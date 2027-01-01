@@ -89,7 +89,20 @@ def test_solver_guard():
         fresh, age = guardian.solver_fresh()
         assert fresh is True and age <= 180
         guardian.solver_guard("test-chunk")  # fresh: returns immediately
-    print("PASS #140 solver guard: missing/stale yields, fresh proceeds")
+        # v9.1 future-timestamp guard: small skew ok, future/ms/ISO yield
+        p.write_text(_json.dumps({"updated_at": time.time() + 30}))
+        assert guardian.solver_fresh()[0] is True  # within 60s skew
+        for bad in (time.time() + 3600, time.time() + 31536000,
+                    time.time() * 1000, "2027-01-01T00:00:00Z"):
+            p.write_text(_json.dumps({"updated_at": bad}))
+            assert guardian.solver_fresh()[0] is False, bad
+        # startup warning fires (fail-closed not silent), names override
+        import io, contextlib
+        buf = io.StringIO()
+        with contextlib.redirect_stdout(buf):
+            guardian.guard_startup_warning()
+        assert "WARNING" in buf.getvalue() and "LOWBIT_SOLVER_PROGRESS" in buf.getvalue(), buf.getvalue()
+    print("PASS #140 solver guard: missing/stale/future/ms/ISO yields, fresh+skew proceeds, startup warning")
 
 
 def test_corrupt_checkpoint():
@@ -106,22 +119,26 @@ def test_corrupt_checkpoint():
 
 
 def test_cli_scania_safety():
+    # v9.1: tempdir only — v8/v8_1 shipped planted-out/ + planted-target.txt
+    # litter because this test wrote into BASE. Packaging guard below.
+    assert not (BASE / "planted-out").exists(), "planted-out litter in tree"
+    assert not (BASE / "planted-target.txt").exists(), "planted-target.txt litter in tree"
     from dra69on.cli import _write_private
-    d = BASE / "planted-out"; d.mkdir(exist_ok=True); os.chmod(d, 0o755)
-    target = BASE / "planted-target.txt"; target.write_text("keep-me")
-    link = d / "link.json"
-    if link.exists() or link.is_symlink():
-        link.unlink()
-    link.symlink_to(target)
-    try:
-        _write_private(link, "secret")
-        raise AssertionError("symlink write was not refused")
-    except OSError:
-        pass
-    assert target.read_text() == "keep-me"
-    assert stat.S_IMODE(os.stat(d).st_mode) == 0o755, "arbitrary parent was chmodded"
-    ok = d / "ok.json"; _write_private(ok, "{}")
-    assert stat.S_IMODE(os.stat(ok).st_mode) == 0o600
+    import tempfile
+    with tempfile.TemporaryDirectory() as td:
+        d = Path(td) / "planted-out"; d.mkdir(); os.chmod(d, 0o755)
+        target = Path(td) / "planted-target.txt"; target.write_text("keep-me")
+        link = d / "link.json"
+        link.symlink_to(target)
+        try:
+            _write_private(link, "secret")
+            raise AssertionError("symlink write was not refused")
+        except OSError:
+            pass
+        assert target.read_text() == "keep-me"
+        assert stat.S_IMODE(os.stat(d).st_mode) == 0o755, "arbitrary parent was chmodded"
+        ok = d / "ok.json"; _write_private(ok, "{}")
+        assert stat.S_IMODE(os.stat(ok).st_mode) == 0o600
     sys.path.insert(0, str(BASE / "scania"))
     import harness
     seed = b"planted-secret-seed"

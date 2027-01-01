@@ -1,7 +1,15 @@
 # LowBit Oracle
 
-## Merged bounded-v9 (2027-01-01) — current, supersedes nonstop/NFSW notes below
-- v8_1 correctness/security fixes merged (MSB sliding, base-1 alignment, full-match identity persistence, output safety, launcher, dates, Electrum vector). Planted fixtures + logo dropped.
+![LowBit Oracle logo](logo.jpeg)
+
+## bounded-v9.1 (2027-01-01) — current
+- Guard fix: fresh iff `-60 <= age <= 180s`. Future `updated_at` (ms epoch, skewed/stuck clock) no longer counts as fresh forever. `updated_at` is numeric epoch seconds (verified); non-numeric/missing = yield.
+- Startup warning when guard path missing/stale/future (fail-closed, override `LOWBIT_SOLVER_PROGRESS`).
+- `logo.jpeg` restored byte-identical from v8_1 (was dropped in v9 merge). Planted tests use tempdir; no `planted-out/` litter, packaging guard asserts clean tree.
+- Counts unchanged: 2,690,312 candidates, full 0, strong 0. X @nididstones.
+
+## Merged bounded-v9 (2027-01-01) — supersedes nonstop/NFSW notes below
+- v8_1 correctness/security fixes merged (MSB sliding, base-1 alignment, full-match identity persistence, output safety, launcher, dates, Electrum vector). Planted fixtures dropped; logo restored in v9.1.
 - Guard: #140 `progress_public.json` freshness (stale >180s = yield, no grace expiry). NFSW guard removed.
 - Bounded: `--max-cycles` default 1 (1..6), defaults B 0..20000 / C ±86400s = original finite ranges. No endless expansion; larger ranges need explicit flags. Completion writes `done.flag` + `ALL DONE candidates=N full=N strong=N` (counts only).
 - Watchdog stops when `enabled.flag` removed. Private output only, never publish.
